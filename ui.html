@@ -2066,7 +2066,12 @@
         const text = p.it.node.data.trim();
         ctx.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
         ctx.fillStyle = cs.webkitTextFillColor || cs.color;
-        ctx.fillText(text, p.r.left - b.x, p.r.top - b.y + ctx.measureText(text).fontBoundingBoxAscent);
+        const metrics = ctx.measureText(text);
+        const size = px(cs.fontSize) || p.r.height;
+        const ascent = metrics.fontBoundingBoxAscent || size * 0.8;
+        const descent = metrics.fontBoundingBoxDescent || size * 0.2;
+        const baseline = Math.max(0, (p.r.height - ascent - descent) / 2) + ascent;
+        ctx.fillText(text, p.r.left - b.x, p.r.top - b.y + baseline);
       });
       const id = storeImage(canvasB64(c));
       return id ? { type: 'frame', name: 'icon', x: b.x, y: b.y, w: b.w, h: b.h, fills: [imagePaint(id)], children: [] } : null;
@@ -2190,8 +2195,8 @@
       return '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + body + '</svg>';
     }
 
-    function svgChild(markup, box, name) {
-      return { type: 'svg', name: name, x: box.x, y: box.y, w: box.w, h: box.h, svg: markup };
+    function svgChild(markup, box, name, fallbackRef) {
+      return { type: 'svg', name: name, x: box.x, y: box.y, w: box.w, h: box.h, svg: markup, svgFallback: fallbackRef };
     }
 
     const SVG_PROPS = ['fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap',
@@ -2455,7 +2460,14 @@
       if (/^data:image\/svg\+xml|\.svg(\?|#|$)/i.test(src)) {
         const cb = contentBox(el, cs);
         const markup = await svgFromUrl(src, cb.w, cb.h, cs.objectFit);
-        if (markup) { node.children.push(svgChild(markup, cb, 'svg')); return; }
+        if (markup) {
+          const fallbackPng = cb.w <= 128 && cb.h <= 128
+            ? await drawUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), cb.w, cb.h)
+            : null;
+          const fallbackRef = fallbackPng ? storeImage(fallbackPng) : null;
+          node.children.push(svgChild(markup, cb, 'svg', fallbackRef));
+          return;
+        }
       }
       let b64 = el.complete && el.naturalWidth ? drawReplaced(el, el.naturalWidth, el.naturalHeight, box, cs) : null;
       if (!b64) {
@@ -2569,7 +2581,6 @@
         if (cs.mixBlendMode && cs.mixBlendMode !== 'normal') node.blend = cs.mixBlendMode.toUpperCase().replace(/-/g, '_');
         node.clip = !isBody && (cs.overflowX !== 'visible' || cs.overflowY !== 'visible' || /^(INPUT|SELECT|TEXTAREA)$/.test(tag));
         if (tf) node.transform = tf;
-
         if (tag === 'SVG') {
           if (box.w < 0.5 || box.h < 0.5) return null;
           const markup = svgMarkup(el, box.w, box.h);
@@ -2578,8 +2589,15 @@
             node.z = zKey(el, cs);
             return finalize(node);
           }
+          // Preserve a browser-rendered fallback for small SVGs if Figma rejects
+          // an otherwise valid icon during vector import.
+          const fallbackPng = box.w <= 128 && box.h <= 128
+            ? await drawUrl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup), box.w, box.h)
+            : null;
+          const fallbackRef = fallbackPng ? storeImage(fallbackPng) : null;
           return {
             type: 'svg', name: el.getAttribute('aria-label') || 'svg', x: box.x, y: box.y, w: box.w, h: box.h, svg: markup,
+            svgFallback: fallbackRef,
             opacity: node.opacity, blend: node.blend, effects: node.effects, transform: node.transform,
             clip: cs.overflowX !== 'visible', z: zKey(el, cs)
           };

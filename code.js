@@ -60,7 +60,7 @@ function build(n, parent, ctx) {
         node = t;
     }
     else if (n.type === 'svg') {
-        node = buildSvg(n);
+        node = buildSvg(n, ctx);
         node.x = relX;
         node.y = relY;
     }
@@ -149,15 +149,16 @@ function buildText(n, ctx) {
     }
     return t;
 }
-function buildSvg(n) {
+function buildSvg(n, ctx) {
     let f;
     try {
         f = figma.createNodeFromSvg(n.svg || '');
     }
     catch (e) {
         f = figma.createFrame();
-        f.fills = [];
-        f.name = 'svg (could not import)';
+        const hash = n.svgFallback && ctx.images.get(n.svgFallback);
+        f.fills = hash ? [{ type: 'IMAGE', scaleMode: 'FIT', imageHash: hash }] : [];
+        f.name = hash ? 'icon (raster fallback)' : 'svg (could not import)';
     }
     if (n.name)
         f.name = n.name;
@@ -306,6 +307,8 @@ async function loadFonts(tree) {
         }
     }
     const index = fontIndex;
+    const available = [];
+    index.forEach((styles) => available.push(...styles));
     const runKey = (r) => r.families.join(',') + '|' + r.weight + '|' + r.italic;
     const chosen = new Map();
     const missing = new Set();
@@ -331,15 +334,46 @@ async function loadFonts(tree) {
             chosen.set(key, pickStyle(styles || index.get('inter') || [INTER], r.weight, r.italic));
         }
     });
-    const failed = new Set();
     const unique = new Map();
     chosen.forEach((f) => unique.set(f.family + '::' + f.style, f));
-    unique.set('Inter::Regular', INTER);
-    await Promise.all(Array.from(unique.entries()).map(([k, f]) => figma.loadFontAsync(f).catch(() => failed.add(k))));
+    const loaded = new Set();
+    await Promise.all(Array.from(unique.entries()).map(async ([k, f]) => {
+        try {
+            await figma.loadFontAsync(f);
+            loaded.add(k);
+        }
+        catch (e) {
+            // A font can appear in listAvailableFontsAsync but still fail to load on this
+            // machine. Resolve it below to a font that actually loaded.
+        }
+    }));
+    // Do not assume Inter (or Figma's default font) exists on the user's computer.
+    // Pick a guaranteed loaded face from this document's available font list.
+    let fallback = available.find((f) => f.family.toLowerCase() === 'inter' && f.style === 'Regular');
+    fallback = fallback && loaded.has(fallback.family + '::' + fallback.style)
+        ? fallback
+        : available.find((f) => loaded.has(f.family + '::' + f.style));
+    if (!fallback) {
+        for (const f of [INTER, ...available]) {
+            try {
+                await figma.loadFontAsync(f);
+                fallback = f;
+                break;
+            }
+            catch (e) {
+                // Try another locally available face.
+            }
+        }
+    }
+    if (!fallback)
+        throw new Error('Figma could not load any fonts on this computer. Install or enable a font, then try importing again.');
+    const resolved = new Map();
+    chosen.forEach((f, key) => {
+        resolved.set(key, loaded.has(f.family + '::' + f.style) ? f : fallback);
+    });
     return {
         get: (r) => {
-            const f = r && chosen.get(runKey(r));
-            return f && !failed.has(f.family + '::' + f.style) ? f : INTER;
+            return r ? resolved.get(runKey(r)) || fallback : fallback;
         },
         missing: Array.from(missing),
     };
