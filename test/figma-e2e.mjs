@@ -6,21 +6,29 @@
 // returns the root id and an inline screenshot.
 // Needs Node 22+, Chrome and python3. Run `npm run build` first so code.js is current.
 // Usage: node test/figma-e2e.mjs examples/mockups/mobile-app.html 390x844
+// Set CHROME or PYTHON to override either executable (defaults are per platform).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [page, size = '1440x1024'] = process.argv.slice(2);
 if (!page) throw new Error('usage: node test/figma-e2e.mjs <page.html> [WxH]');
 const [W, H] = size.split('x').map(Number);
 const name = basename(page).replace(/\.[^.]+$/, '');
-const root = new URL('..', import.meta.url).pathname;
+// fileURLToPath keeps Windows drive letters and decodes %20 in the path.
+const root = fileURLToPath(new URL('..', import.meta.url));
 const out = join(root, 'test/out', name);
 const LIMIT = 34000; // use_figma takes 50k chars; 34k also fits one Read of the chunk
 const PORT = 8766;
-const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = process.env.CHROME || (process.platform === 'win32'
+  ? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+  : process.platform === 'darwin'
+    ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    : 'google-chrome');
+const PYTHON = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 // Builder = code.js minus the plugin UI wiring, with whole-line comments dropped to save budget.
 const code = readFileSync(join(root, 'code.js'), 'utf8');
@@ -29,7 +37,7 @@ const builder = code.slice(code.indexOf('function build('))
   .split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).map((l) => l.trim()).join('\n');
 const KEY = 'builder-' + createHash('sha1').update(builder).digest('hex').slice(0, 10);
 
-const server = spawn('python3', ['-m', 'http.server', String(PORT)], { cwd: root, stdio: 'ignore' });
+const server = spawn(PYTHON, ['-m', 'http.server', String(PORT)], { cwd: root, stdio: 'ignore' });
 const dir = mkdtempSync(join(tmpdir(), 'h2f-e2e-'));
 const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=9334', '--user-data-dir=' + join(dir, 'profile'),
   '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
@@ -141,6 +149,7 @@ try {
   // A subtree too big for one script is built shallow and its children get their own ops.
   const refs = (n, set = new Set()) => {
     for (const p of (n.fills || []).concat(...(n.runs || []).map((r) => r.fills || []))) if (p.imageRef) set.add(p.imageRef);
+    if (n.svgFallback) set.add(n.svgFallback); // raster used when Figma rejects the SVG
     for (const c of n.children || []) refs(c, set);
     return set;
   };

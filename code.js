@@ -151,6 +151,7 @@ function buildText(n, ctx) {
 }
 function buildSvg(n, ctx) {
     let f;
+    let suffix = '';
     try {
         f = figma.createNodeFromSvg(n.svg || '');
     }
@@ -159,9 +160,12 @@ function buildSvg(n, ctx) {
         const hash = n.svgFallback && ctx.images.get(n.svgFallback);
         f.fills = hash ? [{ type: 'IMAGE', scaleMode: 'FIT', imageHash: hash }] : [];
         f.name = hash ? 'icon (raster fallback)' : 'svg (could not import)';
+        // Keep the label after the layer is renamed below, so a raster fallback never
+        // looks like an editable vector in the layers panel.
+        suffix = hash ? ' (raster fallback)' : ' (could not import)';
     }
     if (n.name)
-        f.name = n.name;
+        f.name = n.name + suffix;
     f.resize(Math.max(n.w, 0.01), Math.max(n.h, 0.01));
     f.clipsContent = !!n.clip;
     return f;
